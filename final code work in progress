@@ -1,0 +1,150 @@
+from machine import Pin, ADC
+from blemouse import Mouse
+from hid_keystores import NVSKeyStore
+import time
+import math
+
+store=NVSKeyStore()
+store.clear_secrets()
+
+# ==============================
+# 🔌 HARDWARE SETUP
+# ==============================
+
+# Potentiometer (steering)
+pot = ADC(Pin(34))
+pot.atten(ADC.ATTN_11DB)
+
+# Reed switch (wheel)
+reed = Pin(27, Pin.IN, Pin.PULL_UP)
+
+# Limit switches (mouse buttons)
+left_switch = Pin(12, Pin.IN, Pin.PULL_UP)
+right_switch = Pin(14, Pin.IN, Pin.PULL_UP)
+
+# ==============================
+# 🧠 CONTROL VARIABLES
+# ==============================
+
+CENTER = 2048
+DEADZONE = 200
+TURN_SCALE = 0.0008
+SPEED_SCALE = 2
+
+theta = 0
+
+last_reed = 1
+rotation_count = 0
+
+# ==============================
+# 📡 BLE MOUSE SETUP
+# ==============================
+
+mouse = Mouse("Bike Mouse")
+mouse.set_bonding(False)
+
+mouse.set_keystore(NVSKeyStore())
+
+
+mouse.start()
+mouse.start_advertising()
+
+print("Advertising as 'Bike Mouse'...")
+
+while not mouse.is_connected():
+    time.sleep(1)
+
+print("Connected!")
+
+# Send initial report (important)
+mouse.set_axes(0, 0)
+mouse.notify_hid_report()
+
+# ==============================
+# 🔧 FUNCTIONS
+# ==============================
+
+def get_turn_rate():
+    val = pot.read()
+    diff = val - CENTER
+
+    if abs(diff) < DEADZONE:
+        return 0
+
+    if diff > 0:
+        diff -= DEADZONE
+    else:
+        diff += DEADZONE
+
+    return diff * TURN_SCALE
+
+
+def check_rotation():
+    global last_reed, rotation_count
+
+    current = reed.value()
+
+    if last_reed == 1 and current == 0:
+        rotation_count += 1
+
+    last_reed = current
+
+
+def get_speed():
+    global rotation_count
+
+    speed = rotation_count * SPEED_SCALE
+    rotation_count = 0
+
+    return speed
+
+
+def get_mouse_buttons():
+    # Active LOW logic
+    left = 0 if left_switch.value() else 1
+    right = 0 if right_switch.value() else 1
+
+    return left, right
+
+
+# ==============================
+# 🚀 MAIN LOOP
+# ==============================
+
+while True:
+    # 🧭 Direction update
+    turn_rate = get_turn_rate()
+    theta += turn_rate
+
+    if theta > 2 * math.pi:
+        theta -= 2 * math.pi
+    elif theta < -2 * math.pi:
+        theta += 2 * math.pi
+
+    # 🛞 Speed
+    check_rotation()
+    speed = get_speed()
+
+    # 🎯 Movement
+    dx = int(speed * math.cos(theta))
+    dy = int(speed * math.sin(theta))
+
+    # 🔘 Buttons
+    left_click, right_click = get_mouse_buttons()
+
+    # ==============================
+    # 🖱️ SEND TO BLE
+    # ==============================
+
+
+if mouse.is_connected():
+    mouse.set_axes(dx, dy)
+    mouse.set_buttons(left_click, right_click, 0)
+    mouse.notify_hid_report()
+
+    # Reset movement (keep buttons state)
+    mouse.set_axes(0, 0)
+    mouse.set_buttons(left_click, right_click, 0)
+    mouse.notify_hid_report()
+
+    time.sleep(0.05)
